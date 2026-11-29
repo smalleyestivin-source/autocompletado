@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Autocompletado con motor TypeScript</title>
+<style>
+  body{font-family:system-ui,sans-serif;margin:0;padding:10px;background:#111;color:#eee;font-size:15px}
+  textarea{width:100%;font-size:15px;padding:8px;box-sizing:border-box;background:#1a1a1a;color:#eee;border:1px solid #444;border-radius:6px;font-family:monospace}
+  #ed{height:36vh}
+  button{width:100%;font-size:15px;padding:10px;margin:6px 0;background:#2a4;color:#fff;border:0;border-radius:6px}
+  #list{max-height:32vh;overflow:auto;border:1px solid #333;border-radius:6px}
+  .it{display:flex;justify-content:space-between;padding:7px 8px;border-bottom:1px solid #333;font-family:monospace;font-size:14px}
+  .it .t{color:#888;font-size:12px}
+  .it.sel{background:#223}
+  #info{font-size:12px;color:#9c9;margin-top:4px;white-space:pre-wrap}
+</style>
+</head>
+<body>
+<textarea id="ed" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
+<button id="cargar">Cargar motor de TypeScript (~3 MB la primera vez)</button>
+<div id="list"></div>
+<div id="info">Motor: sin cargar</div>
+
+<script>
+/* Motor y librerías de TypeScript (versión fija). Se cargan solo al pedirlo. */
+var TS_BASE='https://cdn.jsdelivr.net/npm/typescript@6.0.3/lib/';
+var LIBS=['lib.es5.d.ts','lib.dom.d.ts'];
+var ED=document.getElementById('ed'), LIST=document.getElementById('list'), INFO=document.getElementById('info');
+var TS=null, LS=null, FILE='/main.ts', VER=1, files={}, libs={};
+
+function loadScript(url){ return new Promise(function(res,rej){ var s=document.createElement('script'); s.src=url; s.onload=res; s.onerror=function(){rej(new Error('no cargó '+url));}; document.head.appendChild(s); }); }
+function getText(url){ return fetch(url,{cache:'force-cache'}).then(function(r){ if(!r.ok) throw new Error('no cargó '+url); return r.text(); }); }
+
+function cargarMotor(){
+  // Equipos chicos: avisar antes de cargar (9 MB de motor)
+  var memoria=navigator.deviceMemory||4, nucleos=navigator.hardwareConcurrency||4;
+  if((memoria<4||nucleos<4) && !confirm('Tu dispositivo puede ir lento con este motor (más de 9 MB). ¿Cargarlo de todos modos?')) return Promise.resolve();
+  INFO.textContent='Motor: cargando...';
+  return loadScript(TS_BASE+'typescript.js')
+    .then(function(){ return Promise.all(LIBS.map(function(l){ return getText(TS_BASE+l).then(function(t){ libs['/lib/'+l]=t; }); })); })
+    .then(function(){
+      TS=window.ts;
+      files[FILE]=ED.value;
+      var host={
+        getCompilationSettings:function(){ return {target:TS.ScriptTarget.ES2020, lib:LIBS, allowJs:true, checkJs:false, noEmit:true}; },
+        getScriptFileNames:function(){ return Object.keys(files); },
+        getScriptVersion:function(f){ return String(files[f]!=null?VER:1); },
+        getScriptSnapshot:function(f){ var t=files[f]!=null?files[f]:libs[f]; return t==null?undefined:TS.ScriptSnapshot.fromString(t); },
+        getCurrentDirectory:function(){ return '/'; },
+        getDefaultLibFileName:function(){ return '/lib/lib.es5.d.ts'; },
+        fileExists:function(f){ return files[f]!=null||libs[f]!=null; },
+        readFile:function(f){ return files[f]!=null?files[f]:libs[f]; },
+        useCaseSensitiveFileNames:function(){ return true; }
+      };
+      LS=TS.createLanguageService(host, TS.createDocumentRegistry());
+      INFO.textContent='Motor: listo';
+      render();
+    })
+    .catch(function(e){ INFO.textContent='Motor: no se pudo cargar ('+e.message+'). El editor sigue funcionando sin sugerencias de tipos.'; });
+}
+
+// Palabra que estás escribiendo (para filtrar lo que devuelve el motor)
+function prefixAt(text,pos){ var m=/[A-Za-z_$][\w$]*$/.exec(text.slice(0,pos)); return m?m[0]:''; }
+
+function render(){
+  var pos=ED.selectionStart, pre=prefixAt(ED.value,pos), items=[];
+  var antes=ED.value.slice(0,pos);
+  // Solo sugerimos si estás escribiendo una palabra o justo después de un punto
+  var escribiendo = pre.length>0 || /\.$/.test(antes);
+  if(!escribiendo){ LIST.innerHTML=''; window._cur=[]; if(LS) INFO.textContent='Motor: listo · escribe una palabra o un punto'; return; }
+  if(LS){
+    files[FILE]=ED.value; VER++;
+    try{
+      var r=LS.getCompletionsAtPosition(FILE,pos,{includeCompletionsForModuleExports:false});
+      var q=pre.toLowerCase();
+      items=(r&&r.entries||[]).filter(function(e){ return !q||e.name.toLowerCase().indexOf(q)===0; })
+        .sort(function(a,b){ return (a.sortText||'').localeCompare(b.sortText||'')||a.name.localeCompare(b.name); })
+        .slice(0,60);
+    }catch(e){ items=[]; }
+  }
+  LIST.innerHTML='';
+  items.forEach(function(e,i){
+    var d=document.createElement('div'); d.className='it'+(i===0?' sel':'');
+    d.innerHTML='<span>'+e.name+'</span><span class="t">'+(e.kind||'')+'</span>';
+    d.onmousedown=function(ev){ ev.preventDefault(); insert(e.name); };
+    LIST.appendChild(d);
+  });
+  if(LS) INFO.textContent='Motor: listo · Sugerencias: '+items.length+(pre?' (empiezan con "'+pre+'")':'');
+  window._cur=items;
+}
+function insert(name){
+  var pos=ED.selectionStart, text=ED.value, pre=prefixAt(text,pos);
+  var start=pos-pre.length;
+  ED.value=text.slice(0,start)+name+text.slice(pos);
+  ED.selectionStart=ED.selectionEnd=start+name.length; ED.focus(); render();
+}
+ED.addEventListener('input',render); ED.addEventListener('click',render); ED.addEventListener('keyup',render);
+ED.addEventListener('keydown',function(e){ var c=window._cur||[]; if((e.key==='Enter'||e.key==='Tab')&&c.length){ e.preventDefault(); insert(c[0].name); } });
+document.getElementById('cargar').onclick=function(){ if(!LS) cargarMotor(); };
+
+ED.value=[
+"const btn = document.getElementById('x');",
+"const nombres = ['ana', 'luis'];",
+"function saludar(nombre) {",
+"  const msg = 'hola ' + nombre;",
+"  return msg;",
+"}",
+"class Carro {",
+"  constructor() { this.v = 0; }",
+"  arrancar() { this.v = 1; }",
+"}",
+"const c = new Carro();",
+"",""].join('\n');
+render();
+</script>
+</body>
+</html>
